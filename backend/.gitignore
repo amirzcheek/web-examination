@@ -1,0 +1,6 @@
+node_modules/
+students.db
+students.db-journal
+students.db-wal
+students.db-shm
+.env
