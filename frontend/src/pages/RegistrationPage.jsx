@@ -1,36 +1,21 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { api } from '../api.js';
-import Calendar from '../components/Calendar.jsx';
+import ExamSlotSection from '../components/ExamSlotSection.jsx';
+import { formatDate } from '../components/SlotPicker.jsx';
+import { sanitizeFio, sanitizePhone, sanitizeEmail } from '../utils/sanitize.js';
 
 const EMPTY_FORM = { fio: '', phone: '', email: '' };
-
-// В ФИО запрещены цифры, в телефоне — буквы (максимум 11 цифр), email — только латиница.
-const MAX_PHONE_DIGITS = 11;
-const sanitizeFio = (v) => v.replace(/[0-9]/g, '');
-const sanitizePhone = (v) => {
-  const noLetters = v.replace(/[A-Za-zА-Яа-яЁё]/g, '');
-  let digits = 0;
-  let out = '';
-  for (const ch of noLetters) {
-    if (/\d/.test(ch)) {
-      if (digits >= MAX_PHONE_DIGITS) continue;
-      digits++;
-    }
-    out += ch;
-  }
-  return out;
-};
-const sanitizeEmail = (v) => v.replace(/[^A-Za-z0-9@._%+\-]/g, '');
+const EMPTY_DRAFT = { examTypeId: '', date: '', time: '' };
 
 export default function RegistrationPage() {
   const [exams, setExams] = useState(null);
   const [loadErr, setLoadErr] = useState('');
 
   const [form, setForm] = useState(EMPTY_FORM);
-  const [examId, setExamId] = useState('');
-  const [examTypeId, setExamTypeId] = useState('');
-  const [date, setDate] = useState('');
-  const [time, setTime] = useState('');
+  // Состояние выбора по каждому экзамену сохраняется независимо,
+  // в т.ч. для непомеченных — чтобы не терялось при снятии/постановке галочки.
+  const [drafts, setDrafts] = useState({});
+  const [checked, setChecked] = useState(() => new Set());
 
   const [submitting, setSubmitting] = useState(false);
   const [errors, setErrors] = useState([]);
@@ -42,39 +27,18 @@ export default function RegistrationPage() {
     api.getExams().then((d) => setExams(d.exams)).catch((e) => setLoadErr(e.message));
   }
 
-  const selectedExam = useMemo(
-    () => exams ? exams.find((e) => e.id === examId) : null,
-    [exams, examId],
-  );
-
-  const schedule = useMemo(() => {
-    if (!selectedExam) return null;
-    if (selectedExam.kind === 'general') return selectedExam.schedule;
-    const t = selectedExam.types.find((t) => t.id === examTypeId);
-    return t ? t.schedule : null;
-  }, [selectedExam, examTypeId]);
-
-  const dayObj = useMemo(
-    () => schedule ? schedule.find((d) => d.date === date) : null,
-    [schedule, date],
-  );
-
-  function pickExam(id) {
-    setExamId(id);
-    setExamTypeId('');
-    setDate('');
-    setTime('');
+  function toggleExam(examId) {
+    setChecked((prev) => {
+      const next = new Set(prev);
+      if (next.has(examId)) next.delete(examId);
+      else next.add(examId);
+      return next;
+    });
+    setDrafts((prev) => (prev[examId] ? prev : { ...prev, [examId]: { ...EMPTY_DRAFT } }));
   }
 
-  function pickType(id) {
-    setExamTypeId(id);
-    setDate('');
-    setTime('');
-  }
-
-  function pickDate(iso) {
-    setDate(iso);
-    setTime('');
+  function updateDraft(examId, value) {
+    setDrafts((prev) => ({ ...prev, [examId]: value }));
   }
 
   async function submit(e) {
@@ -82,22 +46,28 @@ export default function RegistrationPage() {
     setErrors([]);
     setSubmitting(true);
     try {
+      const registrations = [...checked].map((examId) => {
+        const d = drafts[examId] || EMPTY_DRAFT;
+        return {
+          examId,
+          examTypeId: d.examTypeId || undefined,
+          date: d.date,
+          time: d.time,
+        };
+      });
       const res = await api.register({
         fio: form.fio,
         phone: form.phone,
         email: form.email,
-        examId,
-        examTypeId: examTypeId || undefined,
-        date,
-        time,
+        registrations,
       });
-      setSuccess(res.student);
+      setSuccess(res.students);
       setForm(EMPTY_FORM);
-      setExamId(''); setExamTypeId(''); setDate(''); setTime('');
+      setDrafts({});
+      setChecked(new Set());
       reload();
     } catch (err) {
       if (err.details && Array.isArray(err.details)) setErrors(err.details);
-      else if (err.message === 'slot_full') setErrors(['Этот слот только что заполнился — выберите другой']);
       else setErrors([err.message || 'Не удалось отправить заявку']);
     } finally {
       setSubmitting(false);
@@ -112,28 +82,40 @@ export default function RegistrationPage() {
       <div className="card success-card">
         <h2>Запись подтверждена</h2>
         <p>
-          <strong>{success.fio}</strong>, вы записаны на:<br />
-          <strong>{success.examLabel}</strong><br />
-          {formatDate(success.date)} в {success.time}
+          <strong>{success[0].fio}</strong> записан(а) на:
         </p>
+        <ul className="success-list">
+          {success.map((s) => (
+            <li key={s.id}>
+              <strong>{s.examLabel}</strong> — {formatDate(s.date)} в {s.time}
+            </li>
+          ))}
+        </ul>
         <p className="muted">
-          Уведомление отправлено на {success.email} и {success.phone}
+          Уведомления отправлены на {success[0].email} и {success[0].phone}
           (Email, SMS, Telegram, WhatsApp).
         </p>
         <button className="btn" onClick={() => setSuccess(null)}>
-          Записать ещё одного
+          Записать ещё одного студента
         </button>
       </div>
     );
   }
 
   const formValid = form.fio.trim() && form.phone.trim() && form.email.trim();
-  const canSubmit = formValid && examId && (selectedExam?.kind !== 'typed' || examTypeId) && date && time && !submitting;
+  const examsValid = checked.size > 0 && [...checked].every((examId) => {
+    const exam = exams.find((e) => e.id === examId);
+    const d = drafts[examId];
+    if (!exam || !d) return false;
+    if (exam.kind === 'typed' && !d.examTypeId) return false;
+    return Boolean(d.date && d.time);
+  });
+  const canSubmit = formValid && examsValid && !submitting;
 
   return (
     <form className="reg" onSubmit={submit}>
       <section className="card">
-        <h2>Личные данные</h2>
+        <h2>Данные студента</h2>
         <div className="field">
           <label>ФИО</label>
           <input
@@ -172,81 +154,41 @@ export default function RegistrationPage() {
       </section>
 
       <section className="card">
-        <h2>Экзамен</h2>
+        <h2>Экзамены</h2>
+        <p className="muted" style={{ marginTop: 0 }}>
+          Отметьте все экзамены, на которые нужно записать студента
+        </p>
         <div className="exam-list">
-          {exams.map((ex) => (
-            <label
-              key={ex.id}
-              className={`exam-option ${examId === ex.id ? 'exam-option--active' : ''}`}
-            >
-              <input
-                type="radio"
-                name="exam"
-                checked={examId === ex.id}
-                onChange={() => pickExam(ex.id)}
-              />
-              <div>
-                <div className="exam-option__name">{ex.name}</div>
-                <div className="exam-option__desc">{ex.description}</div>
-              </div>
-            </label>
-          ))}
-        </div>
-
-        {selectedExam?.kind === 'typed' && (
-          <div className="types">
-            <div className="types__title">Тип экзамена</div>
-            <div className="types__list">
-              {selectedExam.types.map((t) => (
-                <button
-                  type="button"
-                  key={t.id}
-                  className={`type-chip ${examTypeId === t.id ? 'type-chip--active' : ''}`}
-                  onClick={() => pickType(t.id)}
-                >
-                  {t.name}
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-      </section>
-
-      {schedule && (
-        <section className="card">
-          <h2>Дата</h2>
-          <Calendar schedule={schedule} selectedDate={date} onPickDate={pickDate} />
-          <div className="legend">
-            <span className="legend__dot legend__dot--avail" /> доступно
-            <span className="legend__dot legend__dot--full" /> мест нет
-            <span className="legend__dot legend__dot--off" /> нет экзамена
-          </div>
-        </section>
-      )}
-
-      {dayObj && (
-        <section className="card">
-          <h2>Время — {formatDate(dayObj.date)}</h2>
-          <div className="slots">
-            {dayObj.slots.map((s) => (
-              <button
-                type="button"
-                key={s.time}
-                className={`slot ${time === s.time ? 'slot--active' : ''} ${!s.available ? 'slot--full' : ''}`}
-                disabled={!s.available}
-                onClick={() => setTime(s.time)}
+          {exams.map((ex) => {
+            const isChecked = checked.has(ex.id);
+            return (
+              <div
+                key={ex.id}
+                className={`exam-option ${isChecked ? 'exam-option--active' : ''}`}
               >
-                <div className="slot__time">{s.time}</div>
-                <div className="slot__cap">
-                  {s.available
-                    ? `${s.capacity - s.booked} из ${s.capacity}`
-                    : 'мест нет'}
-                </div>
-              </button>
-            ))}
-          </div>
-        </section>
-      )}
+                <label className="exam-option__head">
+                  <input
+                    type="checkbox"
+                    checked={isChecked}
+                    onChange={() => toggleExam(ex.id)}
+                  />
+                  <div>
+                    <div className="exam-option__name">{ex.name}</div>
+                    <div className="exam-option__desc">{ex.description}</div>
+                  </div>
+                </label>
+                {isChecked && (
+                  <ExamSlotSection
+                    exam={ex}
+                    value={drafts[ex.id] || EMPTY_DRAFT}
+                    onChange={(v) => updateDraft(ex.id, v)}
+                  />
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </section>
 
       {errors.length > 0 && (
         <div className="card error">
@@ -255,15 +197,12 @@ export default function RegistrationPage() {
       )}
 
       <button type="submit" className="btn btn--primary" disabled={!canSubmit}>
-        {submitting ? 'Отправка…' : 'Записаться на экзамен'}
+        {submitting
+          ? 'Отправка…'
+          : checked.size > 1
+            ? `Записать на ${checked.size} экзамена`
+            : 'Записать на экзамен'}
       </button>
     </form>
   );
-}
-
-function formatDate(iso) {
-  const [y, m, d] = iso.split('-').map(Number);
-  const months = ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня',
-    'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'];
-  return `${d} ${months[m - 1]} ${y}`;
 }

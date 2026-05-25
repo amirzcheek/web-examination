@@ -27,7 +27,7 @@ db.exec(`
     ON students (exam_id, exam_type_id, slot_date, slot_time);
 `);
 
-export function countBooked(examId, typeId, date, time) {
+export function countBooked(examId, typeId, date, time, excludeId = null) {
   const row = db
     .prepare(
       `SELECT COUNT(*) AS c
@@ -35,39 +35,76 @@ export function countBooked(examId, typeId, date, time) {
         WHERE exam_id = ?
           AND (exam_type_id IS ? OR exam_type_id = ?)
           AND slot_date = ?
-          AND slot_time = ?`,
+          AND slot_time = ?
+          AND (? IS NULL OR id != ?)`,
     )
-    .get(examId, typeId ?? null, typeId ?? null, date, time);
+    .get(examId, typeId ?? null, typeId ?? null, date, time, excludeId, excludeId);
   return row.c;
 }
 
-export function countAllForSlot(examId, typeId) {
+export function countAllForSlot(examId, typeId, excludeId = null) {
   const rows = db
     .prepare(
       `SELECT slot_date, slot_time, COUNT(*) AS c
          FROM students
         WHERE exam_id = ?
           AND (exam_type_id IS ? OR exam_type_id = ?)
+          AND (? IS NULL OR id != ?)
         GROUP BY slot_date, slot_time`,
     )
-    .all(examId, typeId ?? null, typeId ?? null);
+    .all(examId, typeId ?? null, typeId ?? null, excludeId, excludeId);
   const map = {};
   for (const r of rows) map[`${r.slot_date}T${r.slot_time}`] = r.c;
   return map;
 }
 
-export function insertStudent(s) {
-  const stmt = db.prepare(
-    `INSERT INTO students
-       (fio, phone, email, exam_id, exam_type_id, exam_label, slot_date, slot_time, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now', '+5 hours'))`,
-  );
-  const info = stmt.run(
+const insertStmt = db.prepare(
+  `INSERT INTO students
+     (fio, phone, email, exam_id, exam_type_id, exam_label, slot_date, slot_time, created_at)
+   VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now', '+5 hours'))`,
+);
+
+function runInsert(s) {
+  return insertStmt.run(
     s.fio, s.phone, s.email,
     s.examId, s.examTypeId ?? null, s.examLabel,
     s.date, s.time,
+  ).lastInsertRowid;
+}
+
+export function insertStudent(s) {
+  return runInsert(s);
+}
+
+export const bulkInsertStudents = db.transaction((payloads) => payloads.map(runInsert));
+
+export function getStudent(id) {
+  return db.prepare('SELECT * FROM students WHERE id = ?').get(id);
+}
+
+export function deleteStudent(id) {
+  return db.prepare('DELETE FROM students WHERE id = ?').run(id).changes;
+}
+
+export function updateStudent(id, s) {
+  const stmt = db.prepare(
+    `UPDATE students
+        SET fio          = ?,
+            phone        = ?,
+            email        = ?,
+            exam_id      = ?,
+            exam_type_id = ?,
+            exam_label   = ?,
+            slot_date    = ?,
+            slot_time    = ?
+      WHERE id = ?`,
   );
-  return info.lastInsertRowid;
+  return stmt.run(
+    s.fio, s.phone, s.email,
+    s.examId, s.examTypeId ?? null, s.examLabel,
+    s.date, s.time,
+    id,
+  ).changes;
 }
 
 export function listStudents(query) {

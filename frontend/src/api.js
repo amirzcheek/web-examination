@@ -16,7 +16,9 @@ async function request(path, opts = {}) {
 }
 
 export const api = {
-  getExams: () => request('/exams'),
+  getExams: (excludeId = null) => request(
+    `/exams${excludeId ? `?excludeId=${excludeId}` : ''}`,
+  ),
   register: (payload) => request('/register', {
     method: 'POST',
     body: JSON.stringify(payload),
@@ -24,4 +26,11 @@ export const api = {
   listStudents: (q = '') => request(
     `/admin/students${q ? `?q=${encodeURIComponent(q)}` : ''}`,
   ),
+  updateStudent: (id, payload) => request(`/admin/students/${id}`, {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  }),
+  deleteStudent: (id) => request(`/admin/students/${id}`, {
+    method: 'DELETE',
+  }),
 };
